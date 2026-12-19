@@ -122,7 +122,7 @@
 pre.hl	{ background-color: var(--hl_Background);}
 .hl.num { color: var(--hl_Number); font-weight: normal;}
 .hl.esc { color: var(--hl_Escape); font-weight: normal;}
-.hl.str { color: var(--hl_String); font-weight: normal;}
+.hl.str, .hl.sng { color: var(--hl_String); font-weight: normal;}
 .hl.pps { color: var(--hl_String_Pre_Processor); font-weight: normal;}
 .hl.com { color: var(--hl_Block_Comment); font-weight: normal;}
 .hl.slc { color: var(--hl_Line_Comment); font-weight: normal;}
