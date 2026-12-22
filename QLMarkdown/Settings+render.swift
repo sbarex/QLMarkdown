@@ -1056,6 +1056,8 @@ MathJax = {
     /// Returns the rewritten body + the TOC markup, or nil when there are fewer than two headings.
     private func buildTOC(_ body: String) throws -> (body: String, toc: String)? {
         let doc: Document = try SwiftSoup.parseBodyFragment(body)
+        // Pretty printing collapses the line breaks inside the mermaid blocks.
+        doc.outputSettings().prettyPrint(pretty: false)
         let body: Element = doc.body()!
         
         var items = ""
@@ -1115,7 +1117,8 @@ MathJax = {
             return nil
         }
         
-        return (try body.html(), "<ul>\n\(items)</ul>")
+        // html() would copy source here, keeping stray end tags and losing new ids on nested headings.
+        return (String(decoding: try body.htmlUTF8WithoutSourceReuse(), as: UTF8.self), "<ul>\n\(items)</ul>")
         /*
         
         
