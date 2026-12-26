@@ -1709,6 +1709,30 @@
         }
       }
     },
+    "g31-cS-g4Y.ibShadowedToolTip" : {
+      "comment" : "Class = \"NSButton\"; ibShadowedToolTip = \"Open System Settings > … > Quick Look panel\"; ObjectID = \"g31-cS-g4Y\";",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Open System Settings > … > Quick Look panel"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abrir Ajustes del Sistema > … > Vista rápida"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apri Impostazioni di Sistema > … > Visualizzazione rapida"
+          }
+        }
+      }
+    },
     "g5Z-1p-DQY.title" : {
       "comment" : "Class = \"NSMenuItem\"; title = \"Tab replacement\"; ObjectID = \"g5Z-1p-DQY\";",
       "extractionState" : "extracted_with_value",
@@ -1926,6 +1950,30 @@
       },
       "shouldTranslate" : false
     },
+    "hBk-1a-Q0x.title" : {
+      "comment" : "Class = \"NSMenuItem\"; title = \"Back\"; ObjectID = \"hBk-1a-Q0x\";",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Back"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Atrás"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indietro"
+          }
+        }
+      }
+    },
     "HFo-cy-zxI.title" : {
       "comment" : "Class = \"NSMenuItem\"; title = \"Show Spelling and Grammar\"; ObjectID = \"HFo-cy-zxI\";",
       "extractionState" : "extracted_with_value",
@@ -1951,6 +1999,30 @@
         }
       },
       "shouldTranslate" : false
+    },
+    "hFw-1a-Q0x.title" : {
+      "comment" : "Class = \"NSMenuItem\"; title = \"Forward\"; ObjectID = \"hFw-1a-Q0x\";",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Forward"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adelante"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avanti"
+          }
+        }
+      }
     },
     "Hgy-S8-PZu.title" : {
       "comment" : "Class = \"NSTextFieldCell\"; title = \"Autosave settings\"; ObjectID = \"Hgy-S8-PZu\";",
@@ -3578,6 +3650,30 @@
         }
       }
     },
+    "sMd-1a-Q0x.title" : {
+      "comment" : "Class = \"NSMenuItem\"; title = \"Save Markdown source\"; ObjectID = \"sMd-1a-Q0x\";",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Save Markdown source"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Guardar fuente Markdown"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Salva il sorgente Markdown"
+          }
+        }
+      }
+    },
     "sts-o1-AqD.title" : {
       "comment" : "Class = \"NSMenuItem\"; title = \"Strikethrough detection\"; ObjectID = \"sts-o1-AqD\";",
       "extractionState" : "extracted_with_value",
@@ -3662,42 +3758,6 @@
         }
       },
       "shouldTranslate" : false
-    },
-    "the-Rm-DRx.label" : {
-      "comment" : "Class = \"NSToolbarItem\"; label = \"Buy me a coffee\"; ObjectID = \"the-Rm-DRx\";",
-      "extractionState" : "extracted_with_value",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "Buy me a coffee"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Buy me a coffee"
-          }
-        }
-      }
-    },
-    "the-Rm-DRx.paletteLabel" : {
-      "comment" : "Class = \"NSToolbarItem\"; paletteLabel = \"Buy me a coffee\"; ObjectID = \"the-Rm-DRx\";",
-      "extractionState" : "extracted_with_value",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "Buy me a coffee"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Buy me a coffee"
-          }
-        }
-      }
     },
     "TK2-lw-GJw.title" : {
       "comment" : "Class = \"NSMenuItem\"; title = \"Show line numbers\"; ObjectID = \"TK2-lw-GJw\";",
@@ -4331,25 +4391,25 @@
       "shouldTranslate" : false
     },
     "wEd-es-fwt.title" : {
-      "comment" : "Class = \"NSButtonCell\"; title = \"Open System Settings > ... > Quick Look panel…\"; ObjectID = \"wEd-es-fwt\";",
+      "comment" : "Class = \"NSButtonCell\"; title = \"System Settings…\"; ObjectID = \"wEd-es-fwt\";",
       "extractionState" : "extracted_with_value",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Open System Settings > ... > Quick Look panel…"
+            "value" : "System Settings…"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Abrir Ajustes del Sistema > ... > panel Quick Look…"
+            "value" : "Ajustes del Sistema…"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Apri Impostazioni di Sistem > ... > Visualizzazione rapida…"
+            "value" : "Impostazioni di Sistema…"
           }
         }
       }

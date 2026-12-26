@@ -75,7 +75,7 @@ brew install --cask qlmarkdown
 _The precompiled app is notarized and signed_.
 
 **You must launch the application at least once**. In this way the Quick Look extension will be discovered by the system and some shared files are installed for the Shortcut extension. 
-After the first execution, the Quick Look extension will be available (and enabled) among those present in the System preferences/Extensions. You can check using the button "Open System Settings > … > Quick Look panel…" on the main App.
+After the first execution, the Quick Look extension will be available (and enabled) among those present in the System preferences/Extensions. You can check using the button "System Settings…" on the main App.
 
 The application store some support files on `~/Library/Group Containers/group.org.sbarex.qlmarkdown`.
 **Please note that the contents of the `highlight` and `js` subfolders may be overwritten by the App.**
@@ -122,11 +122,13 @@ Syntax highlighting uses a different library, so the formatting, colors scheme, 
 
 Launching the application, you can configure the options, enable the desired extensions and set the theme for formatting the Quick Look preview of Markdown files.
 
-> To make the settings effective you need to save them (`cmd-s` or menu `File` > `Save settings`) or enable the autosave option.
+> To make the settings effective you need to save them (`option-cmd-s` or menu `File` > `Save settings`) or enable the autosave option.
 
 ![main interface](./assets/img/main_interface.png)
 
-The window interface has an inline editor to test the settings with a markdown file. You can open a custom markdown file and export the edited source code.
+The window interface has an inline editor to test the settings with a markdown file. You can open a custom markdown file, save the edited source code (`cmd-s`) or export it.
+
+The editor and the preview scroll together. `cmd-f` searches the preview, or the editor while you are working in it. A link to another Markdown file opens it in the window: use the arrows in the toolbar, or `cmd-[` and `cmd-]`, to go back and forward.
 
 > Please note that **this application is not intended to be used as a standalone markdown file editor or viewer** but only to set Quick Look preview formatting preferences. 
 
