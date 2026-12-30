@@ -197,7 +197,7 @@ It is possibile to set a custom base font size. This size (in points) will be us
 |Tag filter|Strip potentially dangerous HTML tags (`<title>`,   `<textarea>`, `<style>`,  `<xmp>`, `<iframe>`, `<noembed>`, `<noframes>`, `<script>`, `<plaintext>`). It only takes effect if the option to include HTML code is enabled.|
 |Task list|Parse task list as defined by the GitHub extension to the standard Markdown language.|
 |Table of contents|Show a clickable table-of-contents sidebar in the preview when the window is wide enough.|
-|Wikilinks|Render `[[Page Name]]` and `[[Target\|Display]]` wikilinks as links.|
+|Wikilinks|Render `[[Page Name]]` and `[[Target\|Display]]` wikilinks as links, and `![[image.png]]` as an image, optionally with a description and a size in pixels (`![[image.png\|Description\|300x200]]`).|
 |YAML header|Enable the [YAML header extension](#YAML-header).|
 
 

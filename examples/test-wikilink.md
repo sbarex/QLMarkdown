@@ -40,6 +40,25 @@ Wikilinks work anywhere text does — in headings, lists, tables, and quotes.
 
 Rendered: [[]] · [[   ]] · [[A|]] · [[|D]] · [[A|B|C]] · [[A] · [[a]b]]
 
+## Images
+
+An embedded file with the extension of an image is rendered as an image, with an optional
+description and an optional size in pixels. The path is relative to the document.
+
+- Plain: ![[image.jpg]]
+- With a space in the name: ![[image 1.jpg]]
+- Width: ![[image.jpg|64]]
+- Width and height: ![[image.jpg|64x32]]
+- Description: ![[image.jpg|A description]]
+- Description and width: ![[image.jpg|A description|64]]
+- Two on one line: ![[image.jpg|32]] and ![[example.jpg|32]]
+
+| Column | Image |
+|--------|-------|
+| row    | ![[image.jpg\|32]] |
+
+Embedding a note is not supported, only its link is rendered: ![[Some Note]].
+
 ## Not converted
 
 Inside a code span it stays literal: `[[Not A Link]]`.

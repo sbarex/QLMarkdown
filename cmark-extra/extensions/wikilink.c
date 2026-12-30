@@ -10,10 +10,16 @@
 //  an inline-match extension — instead it post-processes the parsed tree and splits
 //  text nodes, like cmark-gfm's own `autolink` extension.
 //
+//  Embedded images: `![[image.png]]`, `![[image.png|300]]`, `![[image.png|300x200]]` and
+//  `![[image.png|Description]]` become standard image nodes, so the `inlineimage` extension
+//  handles them like `![Description](image.png)`.
+//
 
 #include "wikilink.h"
 
+#include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 #include "../../cmark-gfm/src/parser.h"
 #include "../../cmark-gfm/src/render.h"
@@ -86,6 +92,75 @@ static cmark_node *make_wikilink(cmark_syntax_extension *ext, cmark_parser *pars
     return link;
 }
 
+// Whether `target` has the extension of an image. Other embeds, like `![[Note]]`, are not images.
+static bool is_image_name(const uint8_t *target, size_t len) {
+    static const char *const extensions[] = {
+        ".apng", ".avif", ".bmp", ".gif", ".heic", ".ico", ".jpeg", ".jpg", ".png", ".svg", ".tif", ".tiff", ".webp",
+    };
+    for (size_t i = 0; i < sizeof(extensions) / sizeof(extensions[0]); i++) {
+        size_t n = strlen(extensions[i]);
+        if (len > n && strncasecmp((const char *)target + len - n, extensions[i], n) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Size in pixels of an embedded image, 0 if not specified.
+typedef struct {
+    unsigned int width;
+    unsigned int height;
+} image_size;
+
+// Read up to 5 digits at *pos. Returns 0 if there is no valid number.
+static unsigned int parse_number(const uint8_t *data, size_t len, size_t *pos) {
+    unsigned int value = 0;
+    size_t start = *pos;
+    while (*pos < len && *pos - start < 5 && data[*pos] >= '0' && data[*pos] <= '9') {
+        value = value * 10 + (data[(*pos)++] - '0');
+    }
+    return value;
+}
+
+// Parse `300` or `300x200`.
+static bool parse_size(const uint8_t *data, size_t len, image_size *size) {
+    size_t pos = 0;
+    image_size parsed = { parse_number(data, len, &pos), 0 };
+    if (parsed.width == 0) {
+        return false;
+    }
+    if (pos < len && data[pos] == 'x') {
+        pos++;
+        parsed.height = parse_number(data, len, &pos);
+        if (parsed.height == 0) {
+            return false;
+        }
+    }
+    if (pos != len) {
+        return false;
+    }
+    *size = parsed;
+    return true;
+}
+
+static void free_size(cmark_mem *mem, void *size) {
+    mem->free(size);
+}
+
+// Turn the node created by make_wikilink() into an image. A plain image is rendered by
+// cmark-gfm, the extension is only required to output the size.
+static void make_image(cmark_parser *parser, cmark_node *link, image_size size) {
+    link->type = CMARK_NODE_IMAGE;
+    if (size.width == 0) {
+        cmark_node_set_syntax_extension(link, NULL);
+        return;
+    }
+    image_size *data = parser->mem->calloc(1, sizeof(image_size));
+    *data = size;
+    cmark_node_set_user_data(link, data);
+    cmark_node_set_user_data_free_func(link, free_size);
+}
+
 // Split `text` on every wikilink it contains, inserting the link nodes inline.
 // Modelled on cmark-gfm's autolink postprocess_text().
 static void postprocess_text(cmark_syntax_extension *ext, cmark_parser *parser, cmark_node *text) {
@@ -125,19 +200,40 @@ static void postprocess_text(cmark_syntax_extension *ext, cmark_parser *parser, 
             search = m.open + 1; // empty target: leave `[[` literal, keep scanning
             continue;
         }
+        bool is_image = m.open > start && data[m.open - 1] == '!' && is_image_name(t, t_len);
+        image_size size = { 0, 0 };
+        if (is_image && bar != NULL) {
+            // The size is the last part: `![[image.png|300]]` or `![[image.png|Description|300]]`.
+            size_t s = d_len;
+            while (s > 0 && d[s - 1] != '|') {
+                s--;
+            }
+            const uint8_t *last = d + s;
+            size_t last_len = d_len - s;
+            trim(&last, &last_len);
+            if (parse_size(last, last_len, &size)) {
+                d_len = s > 0 ? s - 1 : 0;
+                trim(&d, &d_len);
+            }
+        }
         if (d_len == 0) { // `[[Target|]]` → display falls back to the target
             d = t;
             d_len = t_len;
         }
 
         cmark_node *link = make_wikilink(ext, parser, t, t_len, d, d_len);
+        size_t open = m.open;
+        if (is_image) {
+            make_image(parser, link, size);
+            open--; // the `!` is part of the syntax
+        }
         cmark_node_insert_after(text, link);
 
         cmark_node *post = cmark_node_new_with_mem(CMARK_NODE_TEXT, parser->mem);
         post->as.literal = cmark_chunk_dup(&detached, (bufsize_t)m.close_end, (bufsize_t)(len - m.close_end));
         cmark_node_insert_after(link, post);
 
-        text->as.literal = cmark_chunk_dup(&detached, (bufsize_t)start, (bufsize_t)(m.open - start));
+        text->as.literal = cmark_chunk_dup(&detached, (bufsize_t)start, (bufsize_t)(open - start));
         cmark_chunk_to_cstr(parser->mem, &text->as.literal);
 
         text = post;
@@ -179,6 +275,31 @@ static void html_render(cmark_syntax_extension *extension,
                         struct cmark_html_renderer *renderer,
                         cmark_node *node, cmark_event_type ev_type, int options) {
     cmark_strbuf *html = renderer->html;
+    if (node->type == CMARK_NODE_IMAGE) {
+        // Same output as cmark-gfm, with the size.
+        if (ev_type == CMARK_EVENT_ENTER) {
+            cmark_strbuf_puts(html, "<img src=\"");
+            if ((options & CMARK_OPT_UNSAFE) || !scan_dangerous_url(&node->as.link.url, 0)) {
+                houdini_escape_href(html, node->as.link.url.data, node->as.link.url.len);
+            }
+            cmark_strbuf_puts(html, "\" alt=\"");
+            renderer->plain = node; // the children are rendered as plain text
+        } else {
+            if (node->as.link.title.len) {
+                cmark_strbuf_puts(html, "\" title=\"");
+                houdini_escape_html0(html, node->as.link.title.data, node->as.link.title.len, 0);
+            }
+            const image_size *size = cmark_node_get_user_data(node);
+            char buffer[64];
+            if (size->height > 0) {
+                snprintf(buffer, sizeof(buffer), "\" width=\"%u\" height=\"%u\" />", size->width, size->height);
+            } else {
+                snprintf(buffer, sizeof(buffer), "\" width=\"%u\" />", size->width);
+            }
+            cmark_strbuf_puts(html, buffer);
+        }
+        return;
+    }
     if (ev_type == CMARK_EVENT_ENTER) {
         cmark_strbuf_puts(html, "<a class=\"wikilink\" href=\"");
         if ((options & CMARK_OPT_UNSAFE) || !scan_dangerous_url(&node->as.link.url, 0)) {
