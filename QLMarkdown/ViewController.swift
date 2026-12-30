@@ -551,12 +551,16 @@ class ViewController: NSViewController {
     var allow_reload: Bool = true
     fileprivate var markdown_source: DispatchSourceFileSystemObject?
     fileprivate var pendingReload: DispatchWorkItem?
+    /// Text of `markdown_file` as last read from the disk, `nil` if it could not be read.
+    fileprivate var loadedText: String?
     var markdown_file: URL? {
         didSet {
+            loadedText = nil
             if let file = markdown_file {
                 do {
                     let s = try String(contentsOf: file, encoding: .utf8)
                     self.textView.string = s
+                    loadedText = s
                 } catch {
                     self.textView.string = String.localizedStringWithFormat(NSLocalizedString("** Error loading file *%@*! **", comment: ""), file.path)
                 }
@@ -768,7 +772,10 @@ class ViewController: NSViewController {
                 return false
             }
         }
+        // Loading again the current file does not move the preview.
+        let scroll = file.standardizedFileURL == markdown_file?.standardizedFileURL ? prev_scroll : -1
         self.markdown_file = file
+        self.prev_scroll = scroll
         return true
     }
     
@@ -841,12 +848,7 @@ class ViewController: NSViewController {
         guard let file = self.markdown_file else {
             return
         }
-        let prev_scroll = self.prev_scroll
         self.openMarkdown(file: file)
-        self.prev_scroll = prev_scroll
-        if prev_scroll > 0 {
-            webView.evaluateJavaScript("document.documentElement.scrollTop = \(prev_scroll);")
-        }
     }
     
     func startMonitorFile() {
@@ -871,7 +873,9 @@ class ViewController: NSViewController {
             // Editors usually save by writing a temp file and renaming it over the
             // original, which replaces the inode this descriptor watches. Drop the
             // now-stale source and debounce the reload so the new file is in place
-            // before reading it; `reloadMarkdown` re-arms the watch on the new inode.
+            // before reading it, then the watch is re-armed on the new inode.
+            // Finder, Spotlight and the sync services change the attributes without
+            // touching the contents: the reload is skipped if the text is the same.
             me.markdown_source?.cancel()
             me.markdown_source = nil
             me.scheduleReloadFromDisk()
@@ -898,6 +902,13 @@ class ViewController: NSViewController {
                 }
                 return
             }
+            // Watch the file before reading it, to not miss a change made in between.
+            me.startMonitorFile()
+            let text = try? String(contentsOf: file, encoding: .utf8)
+            guard text != me.loadedText else {
+                // Only the attributes are changed, or the file was saved again without changes.
+                return
+            }
             if me.edited {
                 let alert = NSAlert()
                 alert.alertStyle = .warning
@@ -906,9 +917,11 @@ class ViewController: NSViewController {
                 alert.addButton(withTitle: NSLocalizedString("Reload", comment: "Reload button"))
                 alert.addButton(withTitle: NSLocalizedString("Cancel", comment: "Cancel button")).keyEquivalent = "\u{1b}"
                 if alert.runModal() == .alertFirstButtonReturn {
+                    me.edited = false // Already confirmed.
                     me.reloadMarkdown(me)
                 } else {
                     me.allow_reload = false
+                    me.loadedText = text // Do not ask again for the same change.
                 }
             } else {
                 me.reloadMarkdown(me)
@@ -1632,7 +1645,8 @@ extension ViewController: NSMenuItemValidation {
 extension ViewController: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         if prev_scroll > 0 {
-            webView.evaluateJavaScript("document.documentElement.scrollTop = \(prev_scroll);", completionHandler: {_,_ in
+            // The style asks for a smooth scroll, which would run through the document at every reload.
+            webView.evaluateJavaScript("window.scrollTo({ top: \(prev_scroll), behavior: 'instant' });", completionHandler: {_,_ in
                 // self.webView.isHidden = false
                 self.progressIndicator.stopAnimation(self)
             })
