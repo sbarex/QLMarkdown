@@ -75,8 +75,9 @@ extension Settings {
      *   - text: Markdown code to format.
      *   - filename: Name of the source file.
      *   - baseDir: Path to the folder containing the source file. Used to manage relative paths within the code.
+     *   - sourcePositions: Tag the blocks with a `data-sourcepos` attribute with the lines of `text` they come from.
      */
-    func render(text: String, filename: String, baseDir: String) throws -> String {
+    func render(text: String, filename: String, baseDir: String, sourcePositions: Bool = false) throws -> String {
         if self.renderAsCode, let code = self.renderAsSourceCode(text: text, baseDir: baseDir) {
             return code
         }
@@ -107,6 +108,10 @@ extension Settings {
         
         if self.strikethroughExtension == .double {
             options |= CMARK_OPT_STRIKETHROUGH_DOUBLE_TILDE
+        }
+        
+        if sourcePositions {
+            options |= CMARK_OPT_SOURCEPOS
         }
         
         os_log("cmark_gfm options: %{public}d.", log: OSLog.rendering, type: .debug, options)
@@ -180,7 +185,9 @@ extension Settings {
                 var isHTML = false
                 header = self.renderYamlHeader(yaml, isHTML: &isHTML)
                 if isHTML {
-                    md_text = String(md_text[range.upperBound ..< md_text.endIndex])
+                    // Keep the line numbers of the document: leading blank lines are not rendered.
+                    let skipped = sourcePositions ? md_text[..<range.upperBound].filter({ ["\n", "\r\n", "\r"].contains($0) }).count : 0
+                    md_text = String(repeating: "\n", count: skipped) + md_text[range.upperBound ..< md_text.endIndex]
                 } else {
                     md_text = header + md_text[range.upperBound ..< md_text.endIndex]
                     header = ""
@@ -515,8 +522,8 @@ extension Settings {
     /// can drop the list bullet shown next to each checkbox.
     private func addTaskListClasses(_ html: String) -> String {
         return html.replacingOccurrences(
-            of: #"<li>(\s*<input type=\"checkbox\"[^>]*>)"#,
-            with: #"<li class='task-list-item'>$1"#,
+            of: #"<li( data-sourcepos="[^"]*")?>(\s*<input type=\"checkbox\"[^>]*>)"#,
+            with: #"<li class='task-list-item'$1>$2"#,
             options: .regularExpression
         )
         /*
@@ -1270,13 +1277,13 @@ MathJax = {
         var result = html
         // Inline: <span class='hl math'>$...$</span> → <span class='hl math'>\(...\)</span>
         result = result.replacingOccurrences(
-            of: #"(<span class='hl math'[^>]*>)\$([\s\S]*?)\$(</span>)"#,
+            of: #"(<span[^>]* class='hl math'[^>]*>)\$([\s\S]*?)\$(</span>)"#,
             with: #"$1\\($2\\)$3"#,
             options: .regularExpression
         )
         // Display: <div class='hl math'>$$...$$</div> → <div class='hl math'>\[...\]</div>
         result = result.replacingOccurrences(
-            of: #"(<div class='hl math'[^>]*>)\$\$([\s\S]*?)\$\$(</div>)"#,
+            of: #"(<div[^>]* class='hl math'[^>]*>)\$\$([\s\S]*?)\$\$(</div>)"#,
             with: #"$1\\[$2\\]$3"#,
             options: .regularExpression
         )
@@ -1285,10 +1292,10 @@ MathJax = {
         // un-swapped span renders as literal LaTeX source text — silent UX regression.
         // This converts that silent failure into a loud one for the cost of two
         // String.range(of:) probes per math-bearing render.
-        if result.range(of: #"<span class='hl math'[^>]*>\$"#, options: .regularExpression) != nil {
+        if result.range(of: #"<span[^>]* class='hl math'[^>]*>\$"#, options: .regularExpression) != nil {
             os_log("math delimiter swap missed an inline span — math may render as literal text. Please report.", log: OSLog.rendering, type: .error)
         }
-        if result.range(of: #"<div class='hl math'[^>]*>\$\$"#, options: .regularExpression) != nil {
+        if result.range(of: #"<div[^>]* class='hl math'[^>]*>\$\$"#, options: .regularExpression) != nil {
             os_log("math delimiter swap missed a display block — math may render as literal text. Please report.", log: OSLog.rendering, type: .error)
         }
         return result

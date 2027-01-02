@@ -232,6 +232,9 @@
 		835886B529E960050088DF7D /* math_ext.c in Sources */ = {isa = PBXBuildFile; fileRef = 835886B229E960050088DF7D /* math_ext.c */; };
 		83598E6525818808004664D3 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83598E6425818808004664D3 /* AppDelegate.swift */; };
 		83598E6725818808004664D3 /* ViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83598E6625818808004664D3 /* ViewController.swift */; };
+		E5A1C0012EF0000100000011 /* PreviewFindBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5A1C0012EF0000100000001 /* PreviewFindBar.swift */; };
+		E5A1C0012EF0000100000012 /* PreviewScrollScript.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5A1C0012EF0000100000002 /* PreviewScrollScript.swift */; };
+		E5A1C0012EF0000100000013 /* EditorScroll.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5A1C0012EF0000100000003 /* EditorScroll.swift */; };
 		83598E692581880A004664D3 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 83598E682581880A004664D3 /* Assets.xcassets */; };
 		83598E6C2581880A004664D3 /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 83598E6A2581880A004664D3 /* Main.storyboard */; };
 		83598EF625818BCB004664D3 /* syntaxhighlight.c in Sources */ = {isa = PBXBuildFile; fileRef = 83598EF525818BCB004664D3 /* syntaxhighlight.c */; };
@@ -637,6 +640,9 @@
 		83598E6125818808004664D3 /* QLMarkdown.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = QLMarkdown.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		83598E6425818808004664D3 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		83598E6625818808004664D3 /* ViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewController.swift; sourceTree = "<group>"; };
+		E5A1C0012EF0000100000001 /* PreviewFindBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewFindBar.swift; sourceTree = "<group>"; };
+		E5A1C0012EF0000100000002 /* PreviewScrollScript.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewScrollScript.swift; sourceTree = "<group>"; };
+		E5A1C0012EF0000100000003 /* EditorScroll.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorScroll.swift; sourceTree = "<group>"; };
 		83598E682581880A004664D3 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		83598E6B2581880A004664D3 /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/Main.storyboard; sourceTree = "<group>"; };
 		83598E6D2581880A004664D3 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -1014,6 +1020,9 @@
 				83598E7925818839004664D3 /* QLMarkdown-Bridging-Header.h */,
 				83598E6425818808004664D3 /* AppDelegate.swift */,
 				83598E6625818808004664D3 /* ViewController.swift */,
+				E5A1C0012EF0000100000001 /* PreviewFindBar.swift */,
+				E5A1C0012EF0000100000002 /* PreviewScrollScript.swift */,
+				E5A1C0012EF0000100000003 /* EditorScroll.swift */,
 				83598E6A2581880A004664D3 /* Main.storyboard */,
 				836B747C259E2D7B00A6A5F7 /* AboutViewController.swift */,
 				83F4B99125868A7400FC58A7 /* Settings.swift */,
@@ -1676,6 +1685,9 @@
 				834A4F3229E8AD8D00692964 /* houdini_html_e.c in Sources */,
 				834A4F3D29E8AD8D00692964 /* references.c in Sources */,
 				83598E6725818808004664D3 /* ViewController.swift in Sources */,
+				E5A1C0012EF0000100000011 /* PreviewFindBar.swift in Sources */,
+				E5A1C0012EF0000100000012 /* PreviewScrollScript.swift in Sources */,
+				E5A1C0012EF0000100000013 /* EditorScroll.swift in Sources */,
 				834A4F0429E8AD8C00692964 /* tasklist.c in Sources */,
 				834A4F2929E8AD8D00692964 /* syntax_extension.c in Sources */,
 				834A4F5D29E8AD8E00692964 /* scanners.c in Sources */,

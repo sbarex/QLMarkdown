@@ -498,7 +498,7 @@ class ViewController: NSViewController {
     
     internal var isDirty = false {
         didSet {
-            self.view.window?.isDocumentEdited = isDirty
+            updateDocumentEdited()
             if isDirty && autoRefresh && isLoaded && pauseAutoRefresh == 0 {
                 self.refresh(self)
             }
@@ -547,34 +547,60 @@ class ViewController: NSViewController {
     
     var byteFormatter = ByteCountFormatter()
     
-    var edited: Bool = false
-    var allow_reload: Bool = true
+    /// `true` when the editor has changes not saved to `markdown_file`.
+    var edited: Bool = false {
+        didSet {
+            updateDocumentEdited()
+        }
+    }
     fileprivate var markdown_source: DispatchSourceFileSystemObject?
     fileprivate var pendingReload: DispatchWorkItem?
+    fileprivate var pendingRefresh: DispatchWorkItem?
+    /// Text of `markdown_file` as last read from, or written to, the disk. `nil` if the file could not be read.
+    fileprivate var savedText: String?
+    fileprivate var isAskingToReload = false
     var markdown_file: URL? {
         didSet {
-            if let file = markdown_file {
-                do {
-                    let s = try String(contentsOf: file, encoding: .utf8)
-                    self.textView.string = s
-                } catch {
-                    self.textView.string = String.localizedStringWithFormat(NSLocalizedString("** Error loading file *%@*! **", comment: ""), file.path)
-                }
-                
-                self.startMonitorFile()
-            } else {
-                self.textView.string = ""
-            }
+            loadText()
             self.textView.setSelectedRange(NSRange(location: 0, length: 0))
-            prev_scroll = -1
+            editorScroll?.scroll(to: initialPosition.editor)
+            prev_scroll = initialPosition.preview
+            initialPosition = (0, 0)
             
             if isLoaded {
                 doRefresh(self)
             }
-            edited = false
+            (self.view.window?.windowController as? PreferencesWindowController)?.updateSubtitle()
         }
     }
-    internal var prev_scroll: Int = -1
+    
+    /// Positions of the editor and of the preview for the next `markdown_file`.
+    fileprivate var initialPosition: (editor: CGFloat, preview: Double) = (0, 0)
+    /// Vertical position of the preview.
+    internal var prev_scroll: Double = 0
+    fileprivate var editorScroll: EditorScroll?
+    /// Anchor to show after the next rendering.
+    fileprivate var pendingFragment: String?
+    fileprivate var lastRenderTime: Double = 0
+    /// Identifier of the page loaded in the preview, see `PreviewScrollScript`.
+    fileprivate var previewPage = 0
+    /// Line still to be shown by the preview, `nil` if there is nothing to do.
+    fileprivate var pendingPreviewLine: Double?
+    fileprivate var isScrollingPreview = false
+    /// `true` when the preview followed a link to a file that is not a Markdown document.
+    fileprivate var previewLeftDocument = false
+    
+    /// Position in the chain of the followed links.
+    struct HistoryEntry {
+        let file: URL
+        let previewScroll: Double
+        let editorOffset: CGFloat
+    }
+    fileprivate var backHistory: [HistoryEntry] = []
+    fileprivate var forwardHistory: [HistoryEntry] = []
+    
+    fileprivate var findBar: PreviewFindBar?
+    fileprivate var webViewBottomConstraint: NSLayoutConstraint?
     
     deinit {
         self.markdown_source?.cancel()
@@ -755,8 +781,72 @@ class ViewController: NSViewController {
         }
     }
     
+    /// Markdown document linked by the preview, `nil` if the link points to something else.
+    static func markdownDocument(for url: URL) -> URL? {
+        guard url.isFileURL else {
+            return nil
+        }
+        let file = URL(fileURLWithPath: url.path).standardizedFileURL
+        // A wikilink usually omits the extension. The links inside the document have the URL of its folder.
+        let candidates = url.hasDirectoryPath ? [] : [file, file.appendingPathExtension("md")]
+        for candidate in candidates where isMarkdownFile(candidate) {
+            var isDirectory: ObjCBool = false
+            if FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDirectory), !isDirectory.boolValue {
+                return candidate
+            }
+        }
+        return nil
+    }
+    
+    static func isMarkdownFile(_ url: URL) -> Bool {
+        return ["md", "markdown", "rmd", "qmd", "mdx", "mdc"].contains(url.pathExtension.lowercased())
+    }
+    
+    /**
+     * Open a Markdown file.
+     *
+     * Opening again the current file keeps the scroll positions, and the unsaved changes if the file is not changed on the disk.
+     * - parameters:
+     *   - file: File to open.
+     *   - history: `true` to be able to return to the current document with `showPreviousDocument`.
+     *   - fragment: Anchor to show.
+     */
     @discardableResult
-    func openMarkdown(file: URL) -> Bool {
+    func openMarkdown(file: URL, history: Bool = false, fragment: String? = nil) -> Bool {
+        if let current = markdown_file, current.resolvingSymlinksInPath().path == file.resolvingSymlinksInPath().path, savedText != nil {
+            if edited, Self.readText(of: file) != savedText, !confirmDiscardChanges() {
+                return false
+            }
+            pendingFragment = fragment
+            if !reloadIfChanged() {
+                if previewLeftDocument {
+                    doRefresh(self)
+                } else if let fragment {
+                    pendingFragment = nil
+                    showAnchor(fragment)
+                }
+            }
+            return true
+        }
+        guard confirmDiscardChanges() else {
+            return false
+        }
+        if history {
+            if let entry = currentHistoryEntry {
+                backHistory.append(entry)
+            }
+        } else {
+            backHistory = []
+        }
+        forwardHistory = []
+        pendingFragment = fragment
+        self.markdown_file = file
+        updateHistoryButtons()
+        return true
+    }
+    
+    /// Ask to discard the unsaved changes of the editor.
+    private func confirmDiscardChanges() -> Bool {
         if edited {
             let alert = NSAlert()
             alert.messageText = NSLocalizedString("The current markdown file has been modified.\nAre you sure to replace it?", comment: "")
@@ -768,7 +858,52 @@ class ViewController: NSViewController {
                 return false
             }
         }
-        self.markdown_file = file
+        return true
+    }
+    
+    private static func readText(of file: URL) -> String? {
+        return try? String(contentsOf: file, encoding: .utf8)
+    }
+    
+    /// Show the contents of `markdown_file` in the editor.
+    private func loadText() {
+        pendingRefresh?.cancel()
+        // Watch the file before reading it, to not miss a change made in between.
+        startMonitorFile()
+        if let file = markdown_file {
+            savedText = Self.readText(of: file)
+            self.textView.string = savedText ?? String.localizedStringWithFormat(NSLocalizedString("** Error loading file *%@*! **", comment: ""), file.path)
+        } else {
+            savedText = nil
+            self.textView.string = ""
+        }
+        if let storage = self.textView.textStorage {
+            // The undo actions refer to the replaced text.
+            self.textView.undoManager?.removeAllActions(withTarget: storage)
+        }
+        editorScroll?.textDidChange()
+        edited = false
+    }
+    
+    /// Load the file again if its contents are changed on the disk. The positions of the editor and of the preview do not change.
+    /// - parameters:
+    ///   - force: Replace the text of the editor even if the file is not changed.
+    @discardableResult
+    fileprivate func reloadIfChanged(force: Bool = false) -> Bool {
+        guard let file = markdown_file else {
+            return false
+        }
+        guard force || Self.readText(of: file) != savedText else {
+            startMonitorFile()
+            return false
+        }
+        let offset = editorScroll?.offset ?? 0
+        let selection = textView.selectedRange()
+        loadText()
+        let length = (textView.string as NSString).length
+        textView.setSelectedRange(NSRange(location: min(selection.location, length), length: 0))
+        editorScroll?.scroll(to: offset)
+        doRefresh(self)
         return true
     }
     
@@ -794,6 +929,12 @@ class ViewController: NSViewController {
     }
     
     @IBAction func exportMarkdown(_ sender: Any) {
+        if let dst = chooseMarkdownDestination() {
+            _ = self.exportCurrentMarkdown(to: dst)
+        }
+    }
+    
+    private func chooseMarkdownDestination() -> URL? {
         let savePanel = NSSavePanel()
         savePanel.canCreateDirectories = true
         savePanel.showsTagField = false
@@ -810,26 +951,33 @@ class ViewController: NSViewController {
             types.append(t)
         }
         savePanel.allowedContentTypes = types
+        savePanel.allowsOtherFileTypes = true
         
         savePanel.isExtensionHidden = false
         savePanel.nameFieldStringValue = self.markdown_file?.lastPathComponent ?? "markdown.md"
+        if !isBundledDocument {
+            savePanel.directoryURL = self.markdown_file?.deletingLastPathComponent()
+        }
         savePanel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.modalPanelWindow)))
         
         let result = savePanel.runModal()
         
-        guard result.rawValue == NSApplication.ModalResponse.OK.rawValue, let dst = savePanel.url else {
-            return
-        }
-        _ = self.exportCurrentMarkdown(to: dst)
+        return result == .OK ? savePanel.url : nil
     }
     
     func exportCurrentMarkdown(to dst: URL) -> Bool {
         do {
-            try self.textView.string.write(to: dst, atomically: true, encoding: .utf8)
+            do {
+                try Self.write(self.textView.string, to: dst)
+            } catch let error as CocoaError where Self.isPermissionDenied(error) {
+                // The user has already confirmed in the save panel to replace the file.
+                try Self.replace(dst, with: self.textView.string)
+            }
         } catch {
             let alert = NSAlert()
             alert.alertStyle = .critical
             alert.messageText = NSLocalizedString("Unable to export the Markdown source!", comment: "")
+            alert.informativeText = error.localizedDescription
             alert.addButton(withTitle: NSLocalizedString("Close", comment: "")).keyEquivalent = "\u{1b}"
             alert.runModal()
             return false
@@ -837,22 +985,196 @@ class ViewController: NSViewController {
         return true
     }
     
-    @IBAction func reloadMarkdown(_ sender: Any) {
-        guard let file = self.markdown_file else {
+    /// Write the text preserving the metadata of an existing file, like the Finder tags and comments, which are lost with an atomic write.
+    static func write(_ text: String, to url: URL) throws {
+        let data = Data(text.utf8)
+        let destination = url.resolvingSymlinksInPath()
+        let manager = FileManager.default
+        guard manager.fileExists(atPath: destination.path) else {
+            try data.write(to: destination)
             return
         }
-        let prev_scroll = self.prev_scroll
-        self.openMarkdown(file: file)
-        self.prev_scroll = prev_scroll
-        if prev_scroll > 0 {
-            webView.evaluateJavaScript("document.documentElement.scrollTop = \(prev_scroll);")
+        do {
+            let folder = try manager.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: destination, create: true)
+            defer {
+                try? manager.removeItem(at: folder)
+            }
+            let temporary = folder.appendingPathComponent(destination.lastPathComponent)
+            try data.write(to: temporary)
+            _ = try manager.replaceItemAt(destination, withItemAt: temporary)
+        } catch CocoaError.fileWriteOutOfSpace {
+            // Do not truncate the file.
+            throw CocoaError(.fileWriteOutOfSpace)
+        } catch {
+            // The folder of the file is not writable, but the file can be.
+            try data.write(to: destination)
+        }
+    }
+    
+    /// Replace a file that the user may not change, like a file of another user in a shared folder. The folder must allow it.
+    /// The new file belongs to the current user and inherits the access rights of the folder.
+    static func replace(_ url: URL, with text: String) throws {
+        let destination = url.resolvingSymlinksInPath()
+        let manager = FileManager.default
+        let folder = try? manager.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: destination, create: true)
+        defer {
+            if let folder {
+                try? manager.removeItem(at: folder)
+            }
+        }
+        let original = folder?.appendingPathComponent(destination.lastPathComponent)
+        if let original {
+            try? manager.copyItem(at: destination, to: original)
+        }
+        try Data(text.utf8).write(to: destination, options: .atomic)
+        // Keep the Finder tags and comments.
+        if let original, let mode = try? manager.attributesOfItem(atPath: destination.path)[.posixPermissions] as? Int {
+            try? manager.setAttributes([.posixPermissions: mode | 0o200], ofItemAtPath: destination.path)
+            copyfile(original.path, destination.path, nil, copyfile_flags_t(COPYFILE_XATTR))
+            try? manager.setAttributes([.posixPermissions: mode], ofItemAtPath: destination.path)
+        }
+        inheritAccessRights(destination)
+    }
+    
+    /// Give a file the access rights that its folder passes on to new files. A sandboxed atomic write leaves them out.
+    private static func inheritAccessRights(_ file: URL) {
+        if let present = acl_get_file(file.path, ACL_TYPE_EXTENDED) {
+            acl_free(UnsafeMutableRawPointer(present))
+            return
+        }
+        guard let rights = acl_get_file(file.deletingLastPathComponent().path, ACL_TYPE_EXTENDED) else {
+            return
+        }
+        defer {
+            acl_free(UnsafeMutableRawPointer(rights))
+        }
+        var excluded: [acl_entry_t] = []
+        var count = 0
+        var entry: acl_entry_t?
+        var position = ACL_FIRST_ENTRY.rawValue
+        while acl_get_entry(rights, position, &entry) == 0, let current = entry {
+            position = ACL_NEXT_ENTRY.rawValue
+            var flags: acl_flagset_t?
+            var permissions: acl_permset_t?
+            guard acl_get_flagset_np(UnsafeMutableRawPointer(current), &flags) == 0, acl_get_permset(current, &permissions) == 0,
+                  acl_get_flag_np(flags, ACL_ENTRY_FILE_INHERIT) == 1 else {
+                excluded.append(current)
+                continue
+            }
+            count += 1
+            acl_clear_flags_np(flags)
+            acl_add_flag_np(flags, ACL_ENTRY_INHERITED)
+            acl_delete_perm(permissions, ACL_DELETE_CHILD)
+        }
+        excluded.forEach { acl_delete_entry(rights, $0) }
+        if count > 0 {
+            acl_set_file(file.path, ACL_TYPE_EXTENDED, rights)
+        }
+    }
+    
+    /// `true` if the access rights of the file deny the writing, `false` if the sandbox does.
+    private static func isPermissionDenied(_ error: CocoaError) -> Bool {
+        return error.code == .fileWriteNoPermission && (error.underlying as? POSIXError)?.code == .EACCES
+    }
+    
+    /// Ask before replacing a file that the user may not change, because its owner changes.
+    private func confirmReplace(_ file: URL) -> NSApplication.ModalResponse {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = String(format: NSLocalizedString("You are not allowed to change “%@”. Do you want to replace it?", comment: "The argument is a file name"), file.lastPathComponent)
+        alert.informativeText = NSLocalizedString("The new file will belong to you.", comment: "")
+        alert.addButton(withTitle: NSLocalizedString("Replace", comment: "Replace button"))
+        alert.addButton(withTitle: NSLocalizedString("Cancel", comment: "Cancel button")).keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: NSLocalizedString("Save As…", comment: "Save as button"))
+        return alert.runModal()
+    }
+    
+    /// Ask before replacing a file changed by another application after the last loading.
+    private func confirmOverwrite(_ file: URL) -> Bool {
+        guard FileManager.default.fileExists(atPath: file.path), Self.readText(of: file) != savedText else {
+            return true
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = NSLocalizedString("The source markdown has been changed outside the app, do you want to replace it?", comment: "")
+        alert.informativeText = NSLocalizedString("The changes made by the other application will be lost.", comment: "")
+        alert.addButton(withTitle: NSLocalizedString("Replace", comment: "Replace button"))
+        alert.addButton(withTitle: NSLocalizedString("Cancel", comment: "Cancel button")).keyEquivalent = "\u{1b}"
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+    
+    /// The examples embedded in the application must not be changed.
+    var isBundledDocument: Bool {
+        guard let file = markdown_file else {
+            return false
+        }
+        return file.standardizedFileURL.path.hasPrefix(Bundle.main.bundleURL.standardizedFileURL.path + "/")
+    }
+    
+    /// Save the text of the editor to its file. Without a writable file asks where to save it.
+    @IBAction func saveMarkdown(_ sender: Any) {
+        saveMarkdown()
+    }
+    
+    @discardableResult
+    func saveMarkdown() -> Bool {
+        if let file = markdown_file, savedText != nil, !isBundledDocument {
+            guard confirmOverwrite(file) else {
+                return false
+            }
+            let text = self.textView.string
+            do {
+                do {
+                    try Self.write(text, to: file)
+                } catch let error as CocoaError where Self.isPermissionDenied(error) {
+                    switch confirmReplace(file) {
+                    case .alertFirstButtonReturn:
+                        try Self.replace(file, with: text)
+                    case .alertSecondButtonReturn:
+                        return false
+                    default:
+                        return saveMarkdownAs()
+                    }
+                }
+                savedText = text
+                edited = false
+                startMonitorFile()
+                return true
+            } catch let error as CocoaError where error.code == .fileWriteNoPermission && !Self.isPermissionDenied(error) {
+                // The sandbox grants the write access only to the files chosen by the user: ask for it.
+                os_log("Unable to write %{private}@: %{public}@", log: OSLog.rendering, type: .info, file.path, error.localizedDescription)
+            } catch {
+                NSAlert(error: error).runModal()
+                return false
+            }
+        }
+        return saveMarkdownAs()
+    }
+    
+    private func saveMarkdownAs() -> Bool {
+        guard let dst = chooseMarkdownDestination(), exportCurrentMarkdown(to: dst) else {
+            return false
+        }
+        // Continue with the saved file, without moving the text.
+        let selection = textView.selectedRange()
+        initialPosition = (editorScroll?.offset ?? 0, prev_scroll)
+        markdown_file = dst
+        textView.setSelectedRange(selection)
+        return true
+    }
+    
+    @IBAction func reloadMarkdown(_ sender: Any) {
+        guard markdown_file != nil, confirmDiscardChanges() else {
+            return
+        }
+        if !reloadIfChanged(force: edited) {
+            doRefresh(sender)
         }
     }
     
     func startMonitorFile() {
         self.markdown_source?.cancel()
         self.markdown_source = nil
-        self.allow_reload = true
         
         guard let file = markdown_file else {
             return
@@ -871,7 +1193,7 @@ class ViewController: NSViewController {
             // Editors usually save by writing a temp file and renaming it over the
             // original, which replaces the inode this descriptor watches. Drop the
             // now-stale source and debounce the reload so the new file is in place
-            // before reading it; `reloadMarkdown` re-arms the watch on the new inode.
+            // before reading it, then re-arm the watch on the new inode.
             me.markdown_source?.cancel()
             me.markdown_source = nil
             me.scheduleReloadFromDisk()
@@ -899,19 +1221,32 @@ class ViewController: NSViewController {
                 return
             }
             if me.edited {
+                guard !me.isAskingToReload else {
+                    return
+                }
+                // Watch the file before reading it, to not miss a change made in between.
+                me.startMonitorFile()
+                guard let text = Self.readText(of: file), text != me.savedText else {
+                    return
+                }
                 let alert = NSAlert()
                 alert.alertStyle = .warning
                 alert.messageText = NSLocalizedString("The source markdown has been changed outside the app, do you want to reload it?", comment: "")
                 alert.informativeText = NSLocalizedString("Changes made to the file will be lost.", comment: "")
                 alert.addButton(withTitle: NSLocalizedString("Reload", comment: "Reload button"))
                 alert.addButton(withTitle: NSLocalizedString("Cancel", comment: "Cancel button")).keyEquivalent = "\u{1b}"
-                if alert.runModal() == .alertFirstButtonReturn {
-                    me.reloadMarkdown(me)
+                me.isAskingToReload = true
+                let answer = alert.runModal()
+                me.isAskingToReload = false
+                if answer == .alertFirstButtonReturn {
+                    me.reloadIfChanged(force: true)
                 } else {
-                    me.allow_reload = false
+                    // Do not ask again for the same change, but the file can be changed again in the meantime.
+                    me.savedText = text
+                    me.scheduleReloadFromDisk()
                 }
             } else {
-                me.reloadMarkdown(me)
+                me.reloadIfChanged()
             }
         }
         self.pendingReload = work
@@ -1024,7 +1359,26 @@ class ViewController: NSViewController {
     }
 
     @IBAction func doRefresh(_ sender: Any)  {
+        pendingRefresh?.cancel()
         progressIndicator.startAnimation(self)
+        renderPreview()
+    }
+    
+    /// Update the preview shortly after the last change of the text.
+    private func scheduleRefresh() {
+        pendingRefresh?.cancel()
+        guard autoRefresh else {
+            return
+        }
+        let work = DispatchWorkItem { [weak self] in
+            self?.renderPreview()
+        }
+        pendingRefresh = work
+        // Documents that are slow to render must not slow down the typing.
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.25, 2 * lastRenderTime), execute: work)
+    }
+    
+    private func renderPreview() {
         
         // self.webView.loadHTMLString("", baseURL: nil)
         // self.webView.isHidden = true
@@ -1046,53 +1400,197 @@ class ViewController: NSViewController {
         let startTime = CFAbsoluteTimeGetCurrent()
         
         do {
-            body = try settings.render(text: self.textView.string, filename: self.markdown_file?.lastPathComponent ?? "", baseDir: markdown_file?.deletingLastPathComponent().path ?? "")
+            body = try settings.render(text: self.textView.string, filename: self.markdown_file?.lastPathComponent ?? "", baseDir: markdown_file?.deletingLastPathComponent().path ?? "", sourcePositions: true)
         } catch {
             body = "Error"
         }
         
         let html = settings.getCompleteHTML(title: ".md", body: body)
         let timeElapsed = CFAbsoluteTimeGetCurrent() - startTime
+        lastRenderTime = timeElapsed
+        
+        previewPage += 1
+        let script = PreviewScrollScript.source(page: previewPage, scroll: prev_scroll, fragment: pendingFragment, lineCount: editorScroll?.lineCount ?? 1)
+        pendingFragment = nil
+        pendingPreviewLine = nil
+        let controller = webView.configuration.userContentController
+        controller.removeAllUserScripts()
+        controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        previewLeftDocument = false
         webView.loadHTMLString(html, baseURL: markdown_file?.deletingLastPathComponent())
+        updateHistoryButtons()
         
         let data = html.data(using: .utf8)
         
         elapsedTimeLabel = String.localizedStringWithFormat(NSLocalizedString("Rendered in %.3f seconds | %@", comment: ""), timeElapsed, self.byteFormatter.string(fromByteCount: Int64(data?.count ?? 0)))
     }
     
-    /// Reports the preview scroll position to `scrollHandler`. Injected as a user script because the
-    /// rendered page's Content-Security-Policy blocks inline scripts without its nonce.
-    private static let scrollTrackerScript = """
-// Reference: http://www.html5rocks.com/en/tutorials/speed/animations/
-
-let last_known_scroll_position = 0;
-let ticking = false;
-let handler = 0;
-
-function doSomething(scroll_pos) {
-    // Do something with the scroll position
-    handler = 0;
-
-    window.webkit.messageHandlers.scrollHandler.postMessage({scroll: document.documentElement.scrollTop});
-
-}
-
-document.addEventListener('scroll', function(e) {
-  last_known_scroll_position = window.scrollY;
-
-  if (!ticking) {
-    if (handler) {
-        window.cancelAnimationFrame(handler);
+    // MARK: Scroll
+    
+    /// Show in the preview the line shown by the editor. While the preview is busy only the last line is retained.
+    private func scrollPreview(toLine line: Double) {
+        pendingPreviewLine = line
+        guard !isScrollingPreview else {
+            return
+        }
+        isScrollingPreview = true
+        pendingPreviewLine = nil
+        webView.evaluateJavaScript("window.qlmarkdownScrollToLine?.(\(line)); null", in: nil, in: .defaultClient) { [weak self] _ in
+            guard let self else { return }
+            self.isScrollingPreview = false
+            if let line = self.pendingPreviewLine {
+                self.scrollPreview(toLine: line)
+            }
+        }
     }
-    handler = window.requestAnimationFrame(function() {
-      doSomething(last_known_scroll_position);
-      ticking = false;
-    });
-
-    ticking = true;
-  }
-});
-"""
+    
+    private func showAnchor(_ name: String) {
+        guard let data = try? JSONEncoder().encode(name), let argument = String(data: data, encoding: .utf8) else {
+            return
+        }
+        webView.evaluateJavaScript("window.qlmarkdownShowAnchor?.(\(argument)); null", in: nil, in: .defaultClient, completionHandler: nil)
+    }
+    
+    // MARK: History
+    
+    private var currentHistoryEntry: HistoryEntry? {
+        return markdown_file.map { HistoryEntry(file: $0, previewScroll: prev_scroll, editorOffset: editorScroll?.offset ?? 0) }
+    }
+    
+    var canGoBack: Bool {
+        return previewLeftDocument || !backHistory.isEmpty
+    }
+    
+    var canGoForward: Bool {
+        return !forwardHistory.isEmpty
+    }
+    
+    fileprivate func updateHistoryButtons() {
+        (self.view.window?.windowController as? PreferencesWindowController)?.updateHistoryItem()
+    }
+    
+    @IBAction func showPreviousDocument(_ sender: Any) {
+        if previewLeftDocument {
+            doRefresh(sender)
+        } else {
+            showHistoryEntry(from: \.backHistory, to: \.forwardHistory)
+        }
+    }
+    
+    @IBAction func showNextDocument(_ sender: Any) {
+        showHistoryEntry(from: \.forwardHistory, to: \.backHistory)
+    }
+    
+    private func showHistoryEntry(from source: ReferenceWritableKeyPath<ViewController, [HistoryEntry]>, to destination: ReferenceWritableKeyPath<ViewController, [HistoryEntry]>) {
+        guard let entry = self[keyPath: source].last, let current = currentHistoryEntry, confirmDiscardChanges() else {
+            return
+        }
+        self[keyPath: source].removeLast()
+        self[keyPath: destination].append(current)
+        initialPosition = (entry.editorOffset, entry.previewScroll)
+        markdown_file = entry.file
+    }
+    
+    // MARK: Find
+    
+    /// The editor uses its own find bar, the preview has a similar one.
+    /// Search the preview, unless the user is working in the editor. A pane closed with the divider is never searched.
+    @IBAction func performFindPanelAction(_ sender: Any) {
+        let action = NSFindPanelAction(rawValue: UInt((sender as? NSMenuItem)?.tag ?? 1))
+        if findsInPreview {
+            switch action {
+            case .showFindPanel:
+                showFindBar()
+                return
+            case .next, .previous:
+                if let findBar {
+                    findBar.find(backwards: action == .previous)
+                } else {
+                    showFindBar()
+                }
+                return
+            default:
+                break
+            }
+        }
+        view.window?.makeFirstResponder(textView)
+        textView.performFindPanelAction(sender)
+    }
+    
+    private var isPreviewFocused: Bool {
+        return (view.window?.firstResponder as? NSView)?.isDescendant(of: webViewContainer) ?? false
+    }
+    
+    fileprivate var findsInPreview: Bool {
+        guard isPaneOpen(webViewContainer) else {
+            return false
+        }
+        guard isPaneOpen(textView), let editor = textView.enclosingScrollView else {
+            return true
+        }
+        return !((view.window?.firstResponder as? NSView)?.isDescendant(of: editor) ?? false)
+    }
+    
+    /// `false` when the divider leaves no usable room for the pane of the view.
+    private func isPaneOpen(_ view: NSView) -> Bool {
+        var pane = view
+        while let parent = pane.superview, !(parent is NSSplitView) {
+            pane = parent
+        }
+        return !pane.isHidden && pane.frame.width >= 100
+    }
+    
+    private func showFindBar() {
+        if findBar == nil {
+            let bar = PreviewFindBar(webView: webView) { [weak self] in
+                self?.hideFindBar()
+            }
+            bar.translatesAutoresizingMaskIntoConstraints = false
+            webViewContainer.addSubview(bar)
+            webViewBottomConstraint?.isActive = false
+            webViewBottomConstraint = webView.bottomAnchor.constraint(equalTo: bar.topAnchor)
+            NSLayoutConstraint.activate([
+                bar.bottomAnchor.constraint(equalTo: webViewContainer.bottomAnchor),
+                bar.leadingAnchor.constraint(equalTo: webViewContainer.leadingAnchor),
+                bar.trailingAnchor.constraint(equalTo: webViewContainer.trailingAnchor),
+                webViewBottomConstraint!,
+            ])
+            findBar = bar
+        }
+        findBar?.focus()
+    }
+    
+    private func hideFindBar() {
+        view.window?.makeFirstResponder(webView)
+        findBar?.removeFromSuperview()
+        findBar = nil
+        webViewBottomConstraint = webView.bottomAnchor.constraint(equalTo: webViewContainer.bottomAnchor)
+        webViewBottomConstraint?.isActive = true
+    }
+    
+    func rememberDivider() {
+        var ancestor: NSView? = webViewContainer
+        while let view = ancestor, !(view is NSSplitView) {
+            ancestor = view.superview
+        }
+        guard let splitView = ancestor as? NSSplitView else {
+            return
+        }
+        splitView.autosaveName = "PreferencesDivider"
+        NotificationCenter.default.addObserver(self, selector: #selector(dividerDidMove(_:)), name: NSSplitView.didResizeSubviewsNotification, object: splitView)
+    }
+    
+    /// A closed editor must not keep the keyboard focus, the typed text would go into it unseen.
+    @objc private func dividerDidMove(_ notification: Notification) {
+        if let editor = textView.enclosingScrollView, !isPaneOpen(editor),
+           let responder = view.window?.firstResponder as? NSView, responder.isDescendant(of: editor) {
+            view.window?.makeFirstResponder(webView)
+        }
+    }
+    
+    fileprivate func updateDocumentEdited() {
+        self.view.window?.isDocumentEdited = isDirty || edited
+    }
     
     func importStyle(copyOnSharedFolder: Bool) -> URL? {
         let panel = NSOpenPanel()
@@ -1229,21 +1727,31 @@ document.addEventListener('scroll', function(e) {
         
         let configuration = WKWebViewConfiguration()
         configuration.preferences.setValue(true, forKey: "developerExtrasEnabled")
-        configuration.userContentController.add(self, name: "scrollHandler")
-        configuration.userContentController.addUserScript(WKUserScript(source: Self.scrollTrackerScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        configuration.userContentController.add(self, contentWorld: .defaultClient, name: PreviewScrollScript.messageName)
         
-        self.webView = WKWebView(frame: self.webViewContainer.bounds, configuration: configuration)
+        self.webView = PreviewWebView(frame: self.webViewContainer.bounds, configuration: configuration)
         self.webView.navigationDelegate = self
         self.webView.translatesAutoresizingMaskIntoConstraints = false
         
         self.webViewContainer.addSubview(self.webView, positioned: .below, relativeTo: self.progressIndicator)
         
+        let bottomConstraint = webView.bottomAnchor.constraint(equalTo: webViewContainer.bottomAnchor)
+        webViewBottomConstraint = bottomConstraint
         NSLayoutConstraint.activate([
             webView.leadingAnchor.constraint(equalTo: webViewContainer.leadingAnchor),
             webView.topAnchor.constraint(equalTo: webViewContainer.topAnchor),
             webView.trailingAnchor.constraint(equalTo: webViewContainer.trailingAnchor),
-            webView.bottomAnchor.constraint(equalTo: webViewContainer.bottomAnchor)
+            bottomConstraint
         ])
+        
+        // The text view does not notify its delegate of the changes made by undo and redo.
+        for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
+            NotificationCenter.default.addObserver(self, selector: #selector(undoManagerDidChange(_:)), name: name, object: nil)
+        }
+        
+        editorScroll = EditorScroll(textView: textView) { [weak self] line in
+            self?.scrollPreview(toLine: line)
+        }
         
         pauseAutoSave += 1
         
@@ -1549,6 +2057,15 @@ extension ViewController: NSMenuItemValidation {
             return self.isDirty
         } else if menuItem.action == #selector(self.revertDocumentToSaved(_:)) {
             return self.isDirty
+        } else if menuItem.action == #selector(self.saveMarkdown(_:)) {
+            return self.edited
+        } else if menuItem.action == #selector(self.performFindPanelAction(_:)), isPreviewFocused || !isPaneOpen(textView) {
+            // The preview can only search.
+            return [.showFindPanel, .next, .previous].contains(NSFindPanelAction(rawValue: UInt(menuItem.tag)))
+        } else if menuItem.action == #selector(self.showPreviousDocument(_:)) {
+            return self.canGoBack
+        } else if menuItem.action == #selector(self.showNextDocument(_:)) {
+            return self.canGoForward
         } else {
             switch menuItem.identifier?.rawValue {
             case "mnu_emoji":
@@ -1630,16 +2147,18 @@ extension ViewController: NSMenuItemValidation {
 
 // MARK: - WKNavigationDelegate
 extension ViewController: WKNavigationDelegate {
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        if prev_scroll > 0 {
-            webView.evaluateJavaScript("document.documentElement.scrollTop = \(prev_scroll);", completionHandler: {_,_ in
-                // self.webView.isHidden = false
-                self.progressIndicator.stopAnimation(self)
-            })
-        } else {
-            // self.webView.isHidden = false
-            progressIndicator.stopAnimation(self)
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        // The rendered document has the URL of its folder.
+        previewLeftDocument = webView.url?.isFileURL == true && webView.url?.path != markdown_file?.deletingLastPathComponent().path
+        if previewLeftDocument {
+            // Ignore the scroll of the other file.
+            previewPage += 1
         }
+        updateHistoryButtons()
+    }
+    
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        progressIndicator.stopAnimation(self)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -1649,6 +2168,14 @@ extension ViewController: WKNavigationDelegate {
     }
     
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if navigationAction.navigationType == .linkActivated, let url = navigationAction.request.url, let file = Self.markdownDocument(for: url) {
+            decisionHandler(.cancel)
+            // Leave the callback before asking to discard the changes.
+            DispatchQueue.main.async {
+                self.openMarkdown(file: file, history: true, fragment: url.fragment?.removingPercentEncoding)
+            }
+            return
+        }
         if navigationAction.navigationType == .linkActivated, let url = navigationAction.request.url, url.scheme != "file" {
             // The document is untrusted, and WebKit reports a script-synthesized click as
             // .linkActivated too, so a link activation is not proof of a user gesture. Hand only
@@ -1682,14 +2209,24 @@ extension ViewController: WKNavigationDelegate {
 // MARK: - WKScriptMessageHandler
 extension ViewController: WKScriptMessageHandler {
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        if message.name == "scrollHandler", let dict = message.body as? [String : AnyObject], let p = dict["scroll"] as? Int {
-            self.prev_scroll = p
+        guard message.name == PreviewScrollScript.messageName, let dict = message.body as? [String : Any],
+              dict["page"] as? Int == previewPage, let p = dict["scroll"] as? Double else {
+            return
+        }
+        self.prev_scroll = p
+        if let line = dict["line"] as? Double {
+            editorScroll?.scroll(toLine: line)
         }
     }
 }
 
 // MARK: - PreferencesWindowController
-class PreferencesWindowController: NSWindowController, NSWindowDelegate {
+extension NSToolbarItem.Identifier {
+    static let history = NSToolbarItem.Identifier("history")
+    static let coffee = NSToolbarItem.Identifier("coffee")
+}
+
+class PreferencesWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate {
     var askToSave = true
     
     override func windowDidLoad() {
@@ -1697,7 +2234,93 @@ class PreferencesWindowController: NSWindowController, NSWindowDelegate {
         
         // Localize the window title and subtitle
         // self.window?.title = NSLocalizedString("main_window_title", comment: "Title for the main application window")
-        self.window?.subtitle = NSLocalizedString("Preferences", comment: "Subtitle showing current project state")
+        updateSubtitle()
+        
+        // Remember the size and the position of the window and of the divider.
+        self.shouldCascadeWindows = false
+        self.windowFrameAutosaveName = "PreferencesWindow"
+        (self.contentViewController as? ViewController)?.rememberDivider()
+        
+        addToolbar()
+    }
+    
+    // MARK: Toolbar
+    
+    /// The toolbar is not in the storyboard, because there its items can still be missing in `windowDidLoad`.
+    private func addToolbar() {
+        let toolbar = NSToolbar(identifier: "PreferencesWindow")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconAndLabel
+        toolbar.allowsUserCustomization = false
+        self.window?.toolbar = toolbar
+    }
+    
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        return [.history, .flexibleSpace, .coffee]
+    }
+    
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        return toolbarDefaultItemIdentifiers(toolbar)
+    }
+    
+    private lazy var historyItem: NSToolbarItemGroup = {
+        let titles = [
+            NSLocalizedString("Back", comment: "Return to the previous document"),
+            NSLocalizedString("Forward", comment: "Return to the next document"),
+        ]
+        let images = zip(["chevron.left", "chevron.right"], titles).map {
+            NSImage(systemSymbolName: $0, accessibilityDescription: $1)!
+        }
+        let group = NSToolbarItemGroup(itemIdentifier: .history, images: images, selectionMode: .momentary, labels: titles, target: self, action: #selector(showHistory(_:)))
+        group.isNavigational = true
+        group.autovalidates = false
+        for (item, title) in zip(group.subitems, titles) {
+            item.toolTip = title
+            item.autovalidates = false
+        }
+        return group
+    }()
+    
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        switch identifier {
+        case .history:
+            updateHistoryItem()
+            return historyItem
+        case .coffee:
+            let item = NSToolbarItem(itemIdentifier: identifier)
+            item.label = NSLocalizedString("Buy me a coffee", comment: "Toolbar button")
+            item.paletteLabel = item.label
+            item.image = NSImage(systemSymbolName: "cup.and.saucer", accessibilityDescription: item.label)
+            item.action = #selector(AppDelegate.buyMeACoffee(_:))
+            return item
+        default:
+            return nil
+        }
+    }
+    
+    func updateHistoryItem() {
+        let controller = self.contentViewController as? ViewController
+        historyItem.subitems[0].isEnabled = controller?.canGoBack ?? false
+        historyItem.subitems[1].isEnabled = controller?.canGoForward ?? false
+    }
+    
+    @objc private func showHistory(_ sender: NSToolbarItemGroup) {
+        let controller = self.contentViewController as? ViewController
+        if sender.selectedIndex == 0 {
+            controller?.showPreviousDocument(sender)
+        } else {
+            controller?.showNextDocument(sender)
+        }
+    }
+    
+    /// Show the name of the opened document.
+    func updateSubtitle() {
+        let title = NSLocalizedString("Preferences", comment: "Subtitle showing current project state")
+        if let controller = self.contentViewController as? ViewController, let file = controller.markdown_file, !controller.isBundledDocument {
+            self.window?.subtitle = "\(title) – \(file.lastPathComponent)"
+        } else {
+            self.window?.subtitle = title
+        }
     }
     
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -1722,11 +2345,11 @@ class PreferencesWindowController: NSWindowController, NSWindowDelegate {
                 // Do not close the window
                 return false
             default:
-                return true
+                break
             }
         }
         
-        if contentViewController.edited, let file = contentViewController.markdown_file, !file.relativePath.contains(Bundle.main.bundleURL.relativePath) {
+        if contentViewController.edited, contentViewController.markdown_file != nil, !contentViewController.isBundledDocument {
             let alert = NSAlert()
             alert.alertStyle = .warning
             alert.messageText = NSLocalizedString("The markdown file is changed!", comment: "")
@@ -1739,12 +2362,7 @@ class PreferencesWindowController: NSWindowController, NSWindowDelegate {
             switch r {
             case .OK, .alertFirstButtonReturn:
                 // Save the markdown file
-                if contentViewController.exportCurrentMarkdown(to: file) {
-                    contentViewController.edited = false
-                    return true
-                } else {
-                    return false
-                }
+                return contentViewController.saveMarkdown()
             case .cancel, .alertThirdButtonReturn: // Cancel
                 // Do not close the window
                 return false
@@ -1784,8 +2402,30 @@ extension ViewController: NSMenuDelegate {
 }
 
 // MARK: - DropableTextView
+/// Web view of the preview.
+class PreviewWebView: WKWebView {
+    /// A focused web view hands a shortcut to its page first and passes it on after the answer.
+    /// A busy page would delay the menu commands, so offer the shortcut to the menu before.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.modifierFlags.contains(.command),
+           let responder = window?.firstResponder as? NSView, responder.isDescendant(of: self),
+           NSApp.mainMenu?.performKeyEquivalent(with: event) == true {
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
 class DropableTextView: NSTextView {
     @IBOutlet weak var container: ViewController?
+    
+    override func performFindPanelAction(_ sender: Any?) {
+        if let container, container.findsInPreview {
+            container.performFindPanelAction(sender ?? self)
+        } else {
+            super.performFindPanelAction(sender)
+        }
+    }
     
     func endDrag(_ sender: NSDraggingInfo) {
         /*
@@ -1855,6 +2495,18 @@ extension ViewController: NSTextDelegate {
         guard let sender = notification.object as? NSTextView, sender == textView else {
             return
         }
-        edited = true
+        textChanged()
+    }
+    
+    @objc fileprivate func undoManagerDidChange(_ notification: Notification) {
+        if let manager = textView.undoManager, notification.object as? UndoManager === manager {
+            textChanged()
+        }
+    }
+    
+    private func textChanged() {
+        editorScroll?.textDidChange()
+        edited = textView.string != savedText
+        scheduleRefresh()
     }
 }
